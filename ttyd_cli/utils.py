@@ -2,22 +2,15 @@
 Utility functions for terminal operations.
 """
 
+import os
 import platform
 
 IS_WINDOWS: bool = platform.system() == "Windows"
 
-if IS_WINDOWS:
-    from shutil import get_terminal_size as _get_size
 
-    def get_size() -> tuple[int, int]:
-        size = _get_size()
-        return (size.columns, size.lines)
-else:
-    from os import get_terminal_size as _get_size
-
-    def get_size() -> tuple[int, int]:
-        size = _get_size()
-        return (size.columns, size.lines)
+def get_size() -> tuple[int, int]:
+    size = os.get_terminal_size()
+    return (size.columns, size.lines)
 
 
 def get_terminal_size(fallback: tuple[int, int] = (80, 24)) -> tuple[int, int]:

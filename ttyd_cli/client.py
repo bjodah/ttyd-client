@@ -9,7 +9,7 @@ import sys
 import time
 from sys import stdout
 from threading import Thread
-from urllib.parse import quote
+from urllib.parse import urlencode
 
 import websocket
 
@@ -43,9 +43,12 @@ class TTYDClient(websocket.WebSocketApp):
         self,
         url: str,
         credential: str | None = None,
-        args: list[str] = [],
+        args: list[str] | None = None,
         cmd: str = "",
         verify: bool = True,
+        cf_client_id: str | None = None,
+        cf_client_secret: str | None = None,
+        clear_cache: bool = False,
     ) -> None:
         """
         Initialize TTYD client.
@@ -56,29 +59,40 @@ class TTYDClient(websocket.WebSocketApp):
             args: Command line arguments to pass to remote shell
             cmd: Command to execute on connection
             verify: Whether to verify SSL certificates
+            cf_client_id: Optional Cloudflare Access service token client ID
+            cf_client_secret: Optional Cloudflare Access service token client secret
+            clear_cache: If True, clear cached Cloudflare session before auth
 
         Raises:
             InvalidAuthorization: If authentication fails
         """
-        # Authenticate and get token
-        token = authenticate(url, credential, verify)
+        # Authenticate and get auth result (token, cookie, headers)
+        auth = authenticate(url, credential, verify, cf_client_id, cf_client_secret, clear_cache)
 
         # Build WebSocket URL
-        ws_url = "ws" + url[4:] + "/ws?" + "".join([f"arg={quote(x)}" for x in args])
-        headers = [
-            "Sec-WebSocket-Protocol: tty",
-            f"Authorization: Basic {token}" if token else "Authorization: Basic ",
-        ]
+        args = args or []
+        query = urlencode([("arg", arg) for arg in args])
+        ws_url = "ws" + url.rstrip("/")[4:] + "/ws"
+        if query:
+            ws_url += f"?{query}"
+
+        headers = ["Sec-WebSocket-Protocol: tty"]
+        if auth.token:
+            headers.append(f"Authorization: Basic {auth.token}")
+        if auth.headers:
+            headers.extend(auth.headers)
 
         super().__init__(
             ws_url,
             header=headers,
+            cookie=auth.cookie,
             on_open=self._on_open,
             on_message=self._on_message,
             on_close=self._on_close,
+            on_error=self._on_error,
         )
 
-        self.credential: str | None = token
+        self.credential: str | None = auth.token
         self.cmd: str = cmd
         self.connected: bool = False
         self._connection_established: bool = False
@@ -119,7 +133,10 @@ class TTYDClient(websocket.WebSocketApp):
             msg: Close message
         """
         if not self._connection_established:
-            print("connection refused")
+            if code or msg:
+                print(f"connection refused: [{code}] {msg}", file=sys.stderr)
+            else:
+                print("connection refused", file=sys.stderr)
 
         if self._input_handler:
             self._input_handler.restore_terminal()
@@ -130,6 +147,16 @@ class TTYDClient(websocket.WebSocketApp):
             self._resize_monitor_running = False
 
         self.connected = False
+
+    def _on_error(self, ws: websocket.WebSocketApp, error) -> None:
+        """
+        Handle WebSocket error event.
+
+        Args:
+            ws: WebSocket instance
+            error: Error object/exception
+        """
+        print(f"[!] WebSocket error: {error}", file=sys.stderr)
 
     def _on_message(self, ws: websocket.WebSocketApp, msg: bytes) -> None:
         """

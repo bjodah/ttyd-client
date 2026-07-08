@@ -2,9 +2,11 @@
 Tests for TTYD WebSocket client.
 """
 
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
+from ttyd_cli.auth import AuthResult
 from ttyd_cli.client import TTYDClient
 
 
@@ -14,7 +16,7 @@ class TestTTYDClient(unittest.TestCase):
     @patch("ttyd_cli.client.authenticate")
     def setUp(self, mock_auth):
         """Set up test client."""
-        mock_auth.return_value = "test_token"
+        mock_auth.return_value = AuthResult(token="test_token")
         self.client = TTYDClient(url="http://localhost:7681", credential="user:pass", verify=False)
 
     def test_client_initialization(self):
@@ -23,6 +25,39 @@ class TestTTYDClient(unittest.TestCase):
         self.assertEqual(self.client.cmd, "")
         self.assertFalse(self.client.connected)
         self.assertFalse(self.client._connection_established)
+
+    @patch("ttyd_cli.client.authenticate")
+    def test_client_without_token_omits_empty_basic_authorization(self, mock_auth):
+        """Test unauthenticated connections do not send an empty Basic header."""
+        mock_auth.return_value = AuthResult()
+        client = TTYDClient(url="https://ttyd.example.com/")
+
+        self.assertEqual(client.url, "wss://ttyd.example.com/ws")
+        self.assertEqual(client.header, ["Sec-WebSocket-Protocol: tty"])
+        self.assertIsNone(client.cookie)
+
+    @patch("ttyd_cli.client.authenticate")
+    def test_client_encodes_repeated_args(self, mock_auth):
+        """Test ttyd args are encoded as repeated query parameters."""
+        mock_auth.return_value = AuthResult(token="test_token")
+        client = TTYDClient(url="http://localhost:7681", args=["bash", "--login"])
+
+        self.assertEqual(client.url, "ws://localhost:7681/ws?arg=bash&arg=--login")
+
+    @patch("ttyd_cli.client.authenticate")
+    def test_client_includes_cloudflare_access_headers_and_cookie(self, mock_auth):
+        """Test Cloudflare Access auth is passed to the WebSocket handshake."""
+        mock_auth.return_value = AuthResult(
+            cookie="CF_AppSession=app-session; CF_Authorization=jwt",
+            headers=["cf-access-token: jwt"],
+        )
+        client = TTYDClient(url="https://ttyd.example.com")
+
+        self.assertEqual(
+            client.header,
+            ["Sec-WebSocket-Protocol: tty", "cf-access-token: jwt"],
+        )
+        self.assertEqual(client.cookie, "CF_AppSession=app-session; CF_Authorization=jwt")
 
     def test_filter_output_foreground_color(self):
         """Test filtering foreground color query."""
@@ -71,7 +106,7 @@ class TestTTYDClient(unittest.TestCase):
         mock_ws = Mock()
         with patch("builtins.print") as mock_print:
             self.client._on_close(mock_ws, 1000, "Normal")
-            mock_print.assert_called_once_with("connection refused")
+            mock_print.assert_called_once_with("connection refused: [1000] Normal", file=sys.stderr)
 
     def test_on_close_with_input_handler(self):
         """Test on_close with input handler."""
@@ -85,6 +120,13 @@ class TestTTYDClient(unittest.TestCase):
         mock_handler.restore_terminal.assert_called_once()
         mock_handler.stop.assert_called_once()
         self.assertFalse(self.client.connected)
+
+    def test_on_error(self):
+        """Test on_error displays error message."""
+        mock_ws = Mock()
+        with patch("builtins.print") as mock_print:
+            self.client._on_error(mock_ws, Exception("test error"))
+            mock_print.assert_called_once_with("[!] WebSocket error: test error", file=sys.stderr)
 
     @patch("ttyd_cli.client.get_terminal_size")
     def test_resize(self, mock_size):
@@ -122,7 +164,7 @@ class TestTTYDClient(unittest.TestCase):
         mock_ws = Mock()
         msg = b"0Hello World"
 
-        with patch("sys.stdout") as mock_stdout:
+        with patch("ttyd_cli.client.stdout") as mock_stdout:
             self.client._on_message(mock_ws, msg)
             mock_stdout.write.assert_called()
 
@@ -159,7 +201,7 @@ class TestTTYDClientWindows(unittest.TestCase):
     @patch("ttyd_cli.client.authenticate")
     def test_windows_resize_monitor_initialization(self, mock_auth):
         """Test Windows resize monitor initialization."""
-        mock_auth.return_value = "test_token"
+        mock_auth.return_value = AuthResult(token="test_token")
         client = TTYDClient(url="http://localhost:7681")
         self.assertIsNone(client._last_size)
         self.assertFalse(client._resize_monitor_running)
